@@ -34,8 +34,9 @@ jobs:
           mkdir -p lane-logs
           OPENCLAW_DOCKER_E2E_REPO_ROOT="$PWD" \
           OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 \
+          OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE=auto-auth \
           OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s \
-          bash -c 'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2280s}"; harness="${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-.}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/e2e/upgrade-survivor-docker.sh"' 2>&1 | tee lane-logs/published-upgrade-survivor.log
+          bash -c 'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-3420s}"; harness="${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-.}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/e2e/upgrade-survivor-docker.sh"' 2>&1 | tee lane-logs/update-restart-auth.log
 
       - name: Upload lane logs and artifacts
         if: always()
