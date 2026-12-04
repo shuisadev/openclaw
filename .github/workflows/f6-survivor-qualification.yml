@@ -1,0 +1,49 @@
+name: F6 survivor qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Reviewed source ref to build the upgrade candidate from
+        required: true
+        default: fix/update-identity-state-dir-scope
+        type: string
+
+jobs:
+  published-upgrade-survivor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout reviewed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: SunnyShu0925/openclaw
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-deps: "true"
+
+      - name: Run published-upgrade-survivor lane
+        run: |
+          set -euo pipefail
+          mkdir -p lane-logs
+          OPENCLAW_DOCKER_E2E_REPO_ROOT="$PWD" \
+          OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 \
+          OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s \
+          bash -c 'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2280s}"; harness="${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-.}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/e2e/upgrade-survivor-docker.sh"' 2>&1 | tee lane-logs/published-upgrade-survivor.log
+
+      - name: Upload lane logs and artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: survivor-lane-output
+          path: |
+            lane-logs/
+            .artifacts/upgrade-survivor/
+          retention-days: 7
+          if-no-files-found: warn
