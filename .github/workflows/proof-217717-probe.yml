@@ -1,0 +1,13 @@
+name: proof-217717-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - name: probe
+        shell: cmd
+        run: |
+          echo probe-ok
+          node --version
+          git --version
