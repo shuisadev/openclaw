@@ -17,7 +17,6 @@ import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.PersonalSessionPinAccess
-import ai.openclaw.app.R
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatCommandOutbox
@@ -5122,7 +5121,7 @@ class ChatComposerLayoutTest {
       )
     }
     composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
-    val newChat = composeRule.onNodeWithText(app.getString(R.string.new_chat_in_worktree))
+    val newChat = composeRule.onNodeWithText("New chat in agent workspace worktree")
     newChat.assertIsDisplayed().assertIsEnabled()
 
     for (locked in listOf(true, false)) {
