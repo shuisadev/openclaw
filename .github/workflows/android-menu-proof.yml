@@ -1,0 +1,181 @@
+name: Android Menu Proof
+
+run-name: Android menu proof ${{ inputs.phase }} (${{ inputs.target_sha }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        description: Exact lowercase 40-character commit SHA to capture
+        required: true
+        type: string
+      phase:
+        description: Comparison arm
+        required: true
+        type: choice
+        options:
+          - before
+          - after
+      expected_label:
+        description: Chat actions menu item text that must be present
+        required: true
+        type: string
+      other_label:
+        description: Chat actions menu item text that must be absent
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      AVD_NAME: MenuProof_API36
+      DEVICE_PROFILE: pixel_2
+      SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
+      PROOF_DIR: ${{ runner.temp }}/menu-proof
+    steps:
+      - name: Validate target SHA
+        shell: bash
+        env:
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::target_sha must be an exact lowercase 40-character commit SHA"
+            exit 2
+          fi
+
+      - name: Checkout exact target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify exact target checkout
+        shell: bash
+        env:
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git status --short --branch
+
+      - name: Checkout proof harness from workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/android-menu-proof.ts
+            apps/android/scripts/menu-proof-driver.py
+          path: .proof-tooling
+
+      - name: Install proof harness into candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .proof-tooling rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          cp .proof-tooling/scripts/android-menu-proof.ts scripts/android-menu-proof.ts
+          cp .proof-tooling/apps/android/scripts/menu-proof-driver.py apps/android/scripts/menu-proof-driver.py
+          cmp .proof-tooling/scripts/android-menu-proof.ts scripts/android-menu-proof.ts
+          cmp .proof-tooling/apps/android/scripts/menu-proof-driver.py apps/android/scripts/menu-proof-driver.py
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: off
+          install-bun: "false"
+          node-version: "24.22.1"
+
+      - name: Setup Android toolchain
+        id: toolchain
+        uses: ./.github/actions/setup-android-toolchain
+        with:
+          cache-mode: "off"
+          install-screenshot-emulators: "true"
+
+      - name: Build phone APK from exact target
+        shell: bash
+        env:
+          OPENCLAW_GRADLE_JAVA_HOME: ${{ steps.toolchain.outputs.gradle-java-home }}
+        run: |
+          set -euo pipefail
+          node --import ./scripts/tsx.mjs scripts/run-android-gradle.mts \
+            :app:assemblePlayDebug --no-daemon --max-workers=2
+          apk_dir="apps/android/app/build/outputs/apk/play/debug"
+          apk_file="$(node -e '
+            const m = require("./apps/android/app/build/outputs/apk/play/debug/output-metadata.json");
+            if (m.elements.length !== 1) process.exit(1);
+            process.stdout.write(m.elements[0].outputFile);
+          ')"
+          test -f "$apk_dir/$apk_file"
+          echo "PHONE_APK=$PWD/$apk_dir/$apk_file" >> "$GITHUB_ENV"
+
+      - name: Start emulator and install app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROOF_DIR"
+          adb start-server
+          printf 'no\n' | avdmanager create avd --force --name "$AVD_NAME" \
+            --package "$SYSTEM_IMAGE" --device "$DEVICE_PROFILE"
+          emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader -cores 2 -memory 2048 >"$PROOF_DIR/emulator.log" 2>&1 &
+          echo $! > "$PROOF_DIR/emulator.pid"
+          boot=""
+          deadline=$((SECONDS + 300))
+          while (( SECONDS < deadline )); do
+            boot="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [[ "$boot" == "1" ]]; then break; fi
+            sleep 3
+          done
+          if [[ "$boot" != "1" ]]; then
+            echo "::error::Timed out waiting for Android emulator boot completion"
+            exit 1
+          fi
+          adb -s emulator-5554 shell settings put global window_animation_scale 0
+          adb -s emulator-5554 shell settings put global transition_animation_scale 0
+          adb -s emulator-5554 shell settings put global animator_duration_scale 0
+          adb -s emulator-5554 shell svc power stayon true
+          adb -s emulator-5554 shell wm dismiss-keyguard
+          adb -s emulator-5554 install -t -g "$PHONE_APK"
+          adb -s emulator-5554 shell wm size > "$PROOF_DIR/viewport.txt"
+          emulator -version > "$PROOF_DIR/emulator-version.txt" 2>&1 || true
+
+      - name: Capture menu proof
+        shell: bash
+        env:
+          TARGET_SHA: ${{ inputs.target_sha }}
+          PHASE: ${{ inputs.phase }}
+          EXPECTED_LABEL: ${{ inputs.expected_label }}
+          OTHER_LABEL: ${{ inputs.other_label }}
+        run: |
+          set -euo pipefail
+          node --import ./scripts/tsx.mjs scripts/android-menu-proof.ts \
+            --target-sha "$TARGET_SHA" --phase "$PHASE" \
+            --expected-label "$EXPECTED_LABEL" --other-label "$OTHER_LABEL" \
+            --serial emulator-5554 --output-dir "$PROOF_DIR"
+
+      - name: Stop emulator
+        if: always()
+        shell: bash
+        run: |
+          adb -s emulator-5554 emu kill || true
+          adb kill-server || true
+
+      - name: Upload menu proof
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: menu-proof-${{ inputs.phase }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/menu-proof
+          if-no-files-found: warn
+          retention-days: 7
