@@ -1,0 +1,35 @@
+name: Proof Windows 222376 (temporary)
+on:
+  push:
+    branches: [proof-222376-windows-temp]
+  workflow_dispatch:
+jobs:
+  proof:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove .git so install kind resolves to package
+        shell: pwsh
+        run: Remove-Item -Recurse -Force .git
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: OLD variant (pre-fix bare rename, expect EPERM failure)
+        shell: pwsh
+        run: |
+          $env:VARIANT = 'OLD'
+          node --import tsx --loader ./proof-loader.mjs src/entry.ts update --no-restart --json --yes --timeout 600
+          Write-Output "OLD_EXIT=$LASTEXITCODE"
+          exit 0
+      - name: FIXED variant (retry helper, expect prepare install completed)
+        shell: pwsh
+        run: |
+          $env:VARIANT = 'FIXED'
+          node --import tsx --loader ./proof-loader.mjs src/entry.ts update --no-restart --json --yes --timeout 600
+          Write-Output "FIXED_EXIT=$LASTEXITCODE"
+          exit 0
