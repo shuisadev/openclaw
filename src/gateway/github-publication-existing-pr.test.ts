@@ -9,6 +9,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
@@ -401,48 +402,66 @@ describe("shared publication to a prepared original PR", () => {
     },
   );
 
-  it.each(["owner", "foreign full-write", "missing", "forged", "wrong URL", "missing requester"])(
-    "verifies the original requester before named publisher-PR binding: %s",
-    async (scenario) => {
-      const f = await fixture(true);
-      f.pr.user = { id: 42, login: "roboclaw-bot" };
-      const published = await f.publish("original");
-      f.expectPublished(published);
-      await f.local.git("reset", "--hard", f.pr.head.sha);
-      await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Next contribution\n");
-      if (scenario === "missing requester") {
-        f.removeRequesterSnapshot(published.requestId);
-      }
-      f.contributors.length = 0;
-      Object.assign(f.pr.head.repo.owner, { id: 101 });
-      const pushes = [...f.pushes];
-      f.pr.body =
-        scenario === "missing"
-          ? ""
-          : `<!-- openclaw-publication:${scenario === "forged" ? "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" : published.requestId} -->`;
-      if (scenario === "wrong URL") {
-        f.pr.number = 8;
-        f.pr.html_url = "https://github.com/openclaw/openclaw/pull/8";
-      }
-      await f.unbind();
-      await useRealSessionReads();
-      const before = await readPublicationWorktreeState(f.local);
-      const requester = scenario === "foreign full-write" ? f.maintainer : f.guest;
-      const input = { ...f.request("named-bot", requester), pullRequestUrl: f.pr.html_url };
-      if (scenario === "owner") {
-        f.expectPublished(await f.coordinator.requestForSessionV2(input));
-        expect(f.binding()?.url).toBe(f.pr.html_url);
-      } else {
-        await expect(f.coordinator.requestForSessionV2(input)).rejects.toThrow(
-          "no verified publication by your profile",
-        );
-        expect(f.binding()).toBeUndefined();
-        expect(f.pushes).toEqual(pushes);
-        expect(await readPublicationWorktreeState(f.local)).toEqual(before);
-      }
-      expect(f.mutations).toEqual([]);
-    },
-  );
+  it.each([
+    "owner",
+    "foreign full-write",
+    "missing",
+    "forged",
+    "wrong URL",
+    "missing requester",
+    "unanswered contributor lookup",
+  ])("verifies the original requester before named publisher-PR binding: %s", async (scenario) => {
+    const f = await fixture(true);
+    f.pr.user = { id: 42, login: "roboclaw-bot" };
+    const published = await f.publish("original");
+    f.expectPublished(published);
+    await f.local.git("reset", "--hard", f.pr.head.sha);
+    await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Next contribution\n");
+    if (scenario === "missing requester") {
+      f.removeRequesterSnapshot(published.requestId);
+    }
+    f.contributors.length = 0;
+    Object.assign(f.pr.head.repo.owner, { id: 101 });
+    const pushes = [...f.pushes];
+    f.pr.body =
+      scenario === "missing" || scenario === "unanswered contributor lookup"
+        ? ""
+        : `<!-- openclaw-publication:${scenario === "forged" ? "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" : published.requestId} -->`;
+    if (scenario === "wrong URL") {
+      f.pr.number = 8;
+      f.pr.html_url = "https://github.com/openclaw/openclaw/pull/8";
+    }
+    await f.unbind();
+    await useRealSessionReads();
+    const before = await readPublicationWorktreeState(f.local);
+    const requester = scenario === "foreign full-write" ? f.maintainer : f.guest;
+    const input = { ...f.request("named-bot", requester), pullRequestUrl: f.pr.html_url };
+    if (scenario === "unanswered contributor lookup") {
+      // The contributor search never gets an answer (HTTP 429), so the contribution requirement
+      // is unproven rather than disproven: the caller must see the retryable read-unavailable
+      // error type, not a terminal refusal.
+      const implementation = mocks.runCommand.getMockImplementation()!;
+      mocks.runCommand.mockImplementation(async (argv, options) =>
+        argv.includes("graphql")
+          ? { ...commandResult("", 1), stderr: Buffer.from("gh: rate limit (HTTP 429)") }
+          : implementation(argv, options),
+      );
+    }
+    if (scenario === "owner") {
+      f.expectPublished(await f.coordinator.requestForSessionV2(input));
+      expect(f.binding()?.url).toBe(f.pr.html_url);
+    } else {
+      await expect(f.coordinator.requestForSessionV2(input)).rejects.toThrow(
+        scenario === "unanswered contributor lookup"
+          ? GitHubPublicationReadUnavailableError
+          : "no verified publication by your profile",
+      );
+      expect(f.binding()).toBeUndefined();
+      expect(f.pushes).toEqual(pushes);
+      expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+    }
+    expect(f.mutations).toEqual([]);
+  });
 
   it("requires a linked contribution even with full write access to a CLI-created PR", async () => {
     const f = await fixture();

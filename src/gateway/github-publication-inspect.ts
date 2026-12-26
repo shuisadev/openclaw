@@ -30,7 +30,10 @@ import {
 } from "./github-publication-availability.js";
 import { findGitHubPullRequestContributor } from "./github-publication-contributors.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
-import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import {
+  createGitHubPublicationJsonReader,
+  GitHubPublicationReadUnavailableError,
+} from "./github-publication-json-read.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import {
   requestGitHubBranchRebase,
@@ -448,9 +451,23 @@ export async function readOwnGitHubPullRequest(params: {
     unavailable,
     requireSuccess: false,
   });
+  // An unanswered lookup is not a permission negative, and its uncertainty only reaches the
+  // decisions that depend on the account it failed to verify. Remember which accounts went
+  // unanswered so each definitive refusal below can tell "denied" apart from "never answered".
+  const unansweredAccountIds = new Set<number>();
+  let contributorReadUnanswered = false;
+  const unverifiedRead = () => {
+    const cause = unavailable();
+    return new GitHubPublicationReadUnavailableError(cause.message, { cause });
+  };
   const hasAccess = async (repository: string, accountId: number, login: string, write = false) => {
     const permission = await read(
       `repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`,
+      {
+        noteUnavailable: () => {
+          unansweredAccountIds.add(accountId);
+        },
+      },
     );
     return (
       isRecord(permission) &&
@@ -463,7 +480,11 @@ export async function readOwnGitHubPullRequest(params: {
     );
   };
   const hasAccountAccess = async (repository: string, accountId: number, write = false) => {
-    const user = await read(`user/${accountId}`);
+    const user = await read(`user/${accountId}`, {
+      noteUnavailable: () => {
+        unansweredAccountIds.add(accountId);
+      },
+    });
     return (
       isRecord(user) &&
       user.id === accountId &&
@@ -483,7 +504,7 @@ export async function readOwnGitHubPullRequest(params: {
       }
     }
     if (!linkedIds.length) {
-      throw unavailable();
+      throw unansweredAccountIds.size > 0 ? unverifiedRead() : unavailable();
     }
   }
   const pr = await readRequired(`repos/${baseRepository.name}/pulls/${target.number}`);
@@ -551,6 +572,9 @@ export async function readOwnGitHubPullRequest(params: {
   let readsPrivateHead: ((repository: string) => Promise<boolean>) | undefined = operatorWrite
     ? undefined
     : (repository) => hasAccess(repository, author.id, author.login);
+  // The default private-head check reads the author's own access, so only the author's account
+  // going unanswered can make its refusal uncertain; the contributor path below widens this.
+  let privateHeadUnverified = () => unansweredAccountIds.has(author.id);
   const needsContribution =
     params.namedUpdate === "checkout" ||
     (params.namedUpdate &&
@@ -564,6 +588,11 @@ export async function readOwnGitHubPullRequest(params: {
       )));
   if (needsContribution || (!operatorWrite && !ownPublication && !linkedIds.includes(author.id))) {
     if (params.requireAuthorship) {
+      // Only an unanswered lookup for the author's own account could hide linked authorship;
+      // uncertainty about other linked accounts cannot change who authored this PR.
+      if (unansweredAccountIds.has(author.id)) {
+        throw unverifiedRead();
+      }
       throw new Error(
         "This PR is not authored by a GitHub account linked to you or your original shared publication.",
       );
@@ -579,14 +608,31 @@ export async function readOwnGitHubPullRequest(params: {
             number: target.number,
             headCommit: pr.head.sha,
             accountIds: linkedIds,
+            onUnavailable: () => {
+              contributorReadUnanswered = true;
+            },
           })
         : undefined;
     if (contributorAccountId !== undefined) {
       readsPrivateHead = (repository) => hasAccountAccess(repository, contributorAccountId);
+      // Any unanswered lookup could have widened the linked set and changed which contributor
+      // was picked, so the private-head refusal inherits the full uncertainty.
+      privateHeadUnverified = () => unansweredAccountIds.size > 0;
     } else if (needsContribution) {
+      // The contribution requirement itself stands; only an unanswered contributor search (or
+      // unanswered access lookups that could have widened the searched linked set) keeps the
+      // "no verified publication" refusal retryable instead of terminal.
+      if (
+        contributorReadUnanswered ||
+        (author.id === identity.account.accountId && unansweredAccountIds.size > 0)
+      ) {
+        throw unverifiedRead();
+      }
       throw new Error("This publisher's PR has no verified publication by your profile.");
     } else if (await canWriteBranch()) {
       readsPrivateHead = undefined;
+    } else if (contributorReadUnanswered || unansweredAccountIds.size > 0) {
+      throw unverifiedRead();
     } else {
       throw new Error(
         "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
@@ -599,7 +645,7 @@ export async function readOwnGitHubPullRequest(params: {
     readsPrivateHead &&
     !(await readsPrivateHead(headRepository.name))
   ) {
-    throw unavailable();
+    throw privateHeadUnverified() ? unverifiedRead() : unavailable();
   }
   const result: Inspection = {
     url: pr.html_url,
